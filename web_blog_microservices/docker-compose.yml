@@ -1,0 +1,74 @@
+# Hạ tầng + 4 ứng dụng. Chạy: docker compose up --build
+x-common-env: &common-env
+  JWT_SECRET: dev-only-secret-change-me-0123456789abcdef
+  INTERNAL_KEY: dev-internal-key
+  DB_USER: root
+  DB_PASSWORD: "123456"
+  KAFKA_SERVERS: kafka:9092
+
+services:
+  user-db:
+    image: mysql:8.4
+    environment: { MYSQL_ROOT_PASSWORD: "123456", MYSQL_DATABASE: user_db }
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p123456"], interval: 5s, retries: 20 }
+
+  topic-db:
+    image: mysql:8.4
+    environment: { MYSQL_ROOT_PASSWORD: "123456", MYSQL_DATABASE: topic_db }
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p123456"], interval: 5s, retries: 20 }
+
+  article-db:
+    image: mysql:8.4
+    environment: { MYSQL_ROOT_PASSWORD: "123456", MYSQL_DATABASE: article_db }
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p123456"], interval: 5s, retries: 20 }
+
+  kafka:
+    image: apache/kafka:3.8.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+  user-service:
+    build: { context: ., dockerfile: user-service/Dockerfile }
+    environment:
+      <<: *common-env
+      USER_DB_URL: jdbc:mysql://user-db:3306/user_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    depends_on:
+      user-db: { condition: service_healthy }
+      kafka: { condition: service_started }
+
+  topic-service:
+    build: { context: ., dockerfile: topic-service/Dockerfile }
+    environment:
+      <<: *common-env
+      TOPIC_DB_URL: jdbc:mysql://topic-db:3306/topic_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    depends_on:
+      topic-db: { condition: service_healthy }
+
+  article-service:
+    build: { context: ., dockerfile: article-service/Dockerfile }
+    environment:
+      <<: *common-env
+      ARTICLE_DB_URL: jdbc:mysql://article-db:3306/article_db?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      USER_SERVICE_URL: http://user-service:8081
+      TOPIC_SERVICE_URL: http://topic-service:8082
+    depends_on:
+      article-db: { condition: service_healthy }
+      kafka: { condition: service_started }
+
+  web-bff:
+    build: { context: ., dockerfile: web-bff/Dockerfile }
+    ports: ["8080:8080"]
+    environment:
+      USER_SERVICE_URL: http://user-service:8081
+      TOPIC_SERVICE_URL: http://topic-service:8082
+      ARTICLE_SERVICE_URL: http://article-service:8083
+    depends_on: [user-service, topic-service, article-service]
